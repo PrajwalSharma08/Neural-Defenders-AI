@@ -454,8 +454,63 @@ class CyberLinkShieldApp {
       issues.push({ type: 'danger', text: 'Direct raw IP address used instead of legitimate FQDN domain' });
     }
 
+    // Suspicious high-abuse TLDs & banking phishing keywords (offline + instant fallback parity with backend)
+    const suspiciousTlds = ['.tk', '.ml', '.ga', '.cf', '.gq', '.xyz', '.top', '.club', '.online', '.site', '.icu', '.buzz', '.vip', '.cfd', '.pw'];
+    const matchedTld = suspiciousTlds.find(tld => parsed.hostname.toLowerCase().endsWith(tld));
+    if (matchedTld) {
+      score -= 32;
+      issues.push({ type: 'danger', text: `High-abuse top-level domain (${matchedTld}) commonly exploited in KYC/phishing links` });
+    }
+
+    const phishKeywords = ['verify-kyc', 'update-kyc', 'kyc', 'aadhaar', 'pan-update', 'rbi-safe', 'netbanking', 'refund-claim', 'wallet-seed', 'account-suspended'];
+    const lowerRaw = raw.toLowerCase();
+    const matchedKws = phishKeywords.filter(kw => lowerRaw.includes(kw));
+    if (matchedKws.length > 0) {
+      score -= 28;
+      issues.push({ type: 'danger', text: `Deceptive phishing/KYC urgency keywords detected (${matchedKws.slice(0, 3).join(', ')})` });
+    }
+
     score = Math.max(5, Math.min(100, score));
     const elapsed = Math.max(2, Math.round(performance.now() - t0));
+
+    // Sync URL forensic telemetry into global SentinelApp for Section 65B PDF Dossier export
+    const phishingProb = +((100 - score) / 100).toFixed(4);
+    const urlVerdict = score >= 80 ? 'SAFE' : (score >= 50 ? 'SUSPICIOUS' : 'PHISHING');
+    if (window.SentinelApp && window.SentinelApp.sharedForensicData) {
+      window.SentinelApp.sharedForensicData.url_data = {
+        url: raw,
+        domain: parsed.hostname,
+        is_https: parsed.protocol === 'https',
+        entropy_score: +(entropy / 6.0).toFixed(4),
+        phishing_score: phishingProb,
+        typosquatting_detected: !!subdomainSpoof,
+        typosquatting_target: subdomainSpoof ? subdomainSpoof.spoofedBrand.toLowerCase() : null,
+        is_shortened: isShort,
+        has_ip_address: /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(parsed.hostname),
+        suspicious_tld: !!matchedTld,
+        scan_ms: elapsed,
+        verdict: urlVerdict,
+        threat_indicators: issues.map(i => ({ indicator_type: i.type, description: i.text, severity: i.type === 'danger' ? 0.85 : 0.45 })),
+      };
+    }
+
+    // Also enrich via backend /api/v1/scan-url asynchronously on localhost (Levenshtein + Homoglyph accuracy)
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      fetch('/api/v1/scan-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: raw }),
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(backendData => {
+          if (backendData && backendData.typosquatting_detected && !subdomainSpoof) {
+            if (window.SentinelApp && window.SentinelApp.sharedForensicData) {
+              window.SentinelApp.sharedForensicData.url_data = backendData;
+            }
+          }
+        })
+        .catch(() => {});
+    }
 
     // Update UI components
     this.updateRadialGauge(score, issues);

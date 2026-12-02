@@ -52,6 +52,10 @@ class VoiceAnalysisResponse(BaseModel):
     red_alert: bool = Field(default=False, description="True if risk_score > RED_ALERT_THRESHOLD.")
     is_speaking: bool = Field(default=False, description="True if voice activity is detected.")
     speech_seconds: float = Field(default=0.0, ge=0.0, description="Total active speech duration accumulated in current window.")
+    db_spl: Optional[int] = Field(default=None, description="Approximate sound pressure level in dB SPL.")
+    db_category: Optional[str] = Field(default=None, description="Human-readable sound level category.")
+    variance_score: Optional[float] = Field(default=None, description="Normalized RMS envelope variance.")
+    has_breathing: Optional[bool] = Field(default=None, description="Biological respiratory cadence indicator.")
 
 
 class VoiceSessionSummary(BaseModel):

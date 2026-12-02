@@ -86,7 +86,7 @@ class GlobalExceptionMiddleware(BaseHTTPMiddleware):
                 status_code=500,
                 content={
                     "error": "internal_server_error",
-                    "message": f"Server processing error: {str(exc)}",
+                    "message": "An unexpected processing error occurred. Please check server logs with request_id.",
                     "request_id": request_id,
                 },
             )

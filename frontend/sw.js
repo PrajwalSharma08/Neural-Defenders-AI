@@ -2,7 +2,7 @@
  * SentinelShield AI — Production Service Worker (PWA Full Feature Suite)
  */
 
-const CACHE_NAME = 'sentinelshield-v4.0';
+const CACHE_NAME = 'sentinelshield-v5.1';
 const OFFLINE_URL = './index.html';
 
 const ASSETS_TO_CACHE = [
@@ -10,13 +10,18 @@ const ASSETS_TO_CACHE = [
   './index.html',
   './voice-shield.html',
   './link-shield.html',
+  './app.html',
+  './architecture.html',
   './404.html',
   './css/style.css',
   './css/linkguard.css',
   './js/app.js',
+  './js/voice-dsp-model.js',
   './js/voice-shield.js',
-  './js/linkguard-app.js',
+  './js/link-shield-controller.js',
   './js/forensic-pdf.js',
+  './js/libs/jspdf.umd.min.js',
+  './js/libs/jsqr.min.js',
   './manifest.json',
   './img/icon-192.png',
   './img/icon-512.png',

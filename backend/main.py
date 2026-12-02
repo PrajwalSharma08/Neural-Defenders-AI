@@ -256,6 +256,8 @@ async def voice_stream_ws(websocket: WebSocket) -> None:
     sample_rate: int = settings.dsp_sample_rate
     speech_buffer = bytearray()
     accumulated_speech_seconds: float = 0.0
+    consecutive_silence_seconds: float = 0.0
+    last_alert_dispatch_ts: float = 0.0
 
     logger.info("WS connection established: session=%s", session_id)
 
@@ -334,20 +336,27 @@ async def voice_stream_ws(websocket: WebSocket) -> None:
                 if not raw_pcm:
                     continue
 
-                # Quick energy check for silence
+                # Quick energy check for silence & speaker-switch boundary reset
                 pcm_arr = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
                 chunk_rms = float(np.sqrt(np.mean(pcm_arr ** 2))) if len(pcm_arr) > 0 else 0.0
-                is_chunk_voiced = chunk_rms >= 0.012
+                chunk_secs = len(raw_pcm) / max(1, sample_rate * 2)
+                is_chunk_voiced = chunk_rms >= 0.010
 
                 if is_chunk_voiced:
+                    consecutive_silence_seconds = 0.0
                     speech_buffer.extend(raw_pcm)
-                    # Keep rolling window of max 4.0 seconds (4 * 16000 * 2 = 128,000 bytes)
-                    max_speech_bytes = int(sample_rate * 2 * 4.0)
+                    # Responsive 1.6s rolling window prevents stale old-speaker contamination
+                    max_speech_bytes = int(sample_rate * 2 * 1.6)
                     if len(speech_buffer) > max_speech_bytes:
                         speech_buffer = speech_buffer[-max_speech_bytes:]
-                    accumulated_speech_seconds += (len(raw_pcm) / (sample_rate * 2))
+                    accumulated_speech_seconds += chunk_secs
+                else:
+                    consecutive_silence_seconds += chunk_secs
+                    if consecutive_silence_seconds >= 0.65 and len(speech_buffer) > 0:
+                        # Reset buffer on pause so switching Human <-> External AI Speaker responds immediately
+                        speech_buffer.clear()
+                        accumulated_speech_seconds = 0.0
 
-                # Analyze accumulated speech buffer if voiced, otherwise analyze single chunk
                 eval_payload = bytes(speech_buffer) if (is_chunk_voiced and len(speech_buffer) >= 64) else raw_pcm
 
                 loop = asyncio.get_running_loop()
@@ -365,7 +374,9 @@ async def voice_stream_ws(websocket: WebSocket) -> None:
 
                 await websocket.send_json(result.model_dump())
 
-                if result.red_alert:
+                now_ts = time.perf_counter()
+                if result.red_alert and (now_ts - last_alert_dispatch_ts) >= 10.0:
+                    last_alert_dispatch_ts = now_ts
                     asyncio.create_task(
                         dispatch_red_alert(
                             session_id=session_id,

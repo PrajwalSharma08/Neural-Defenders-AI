@@ -83,6 +83,15 @@ PATTERN_DEFINITIONS: List[PatternDef] = [
         ],
         category="financial_extortion", weight=0.85,
     ),
+    PatternDef(
+        pattern_id="FE003", pattern_name="Phishing Shortener & UPI Collect Lure",
+        keywords=[
+            "bit.ly/", "tinyurl.com/", "is.gd/", "cutt.ly/", "t.ly/",
+            "approve upi collect", "enter upi pin to receive",
+            "claim prize money", "kbc lottery", "lottery winner",
+        ],
+        category="financial_extortion", weight=0.78,
+    ),
     # --- Urgency Pressure ---
     PatternDef(
         pattern_id="UP001", pattern_name="2-Hour / Immediate Deadline",
@@ -90,6 +99,8 @@ PATTERN_DEFINITIONS: List[PatternDef] = [
             "2 hour deadline", "two hour deadline", "within 2 hours",
             "30 minutes remaining", "last chance", "immediate action required",
             "do not delay", "act now or", "time is running out",
+            "update immediately", "verify immediately", "click link to update",
+            "click here to update",
         ],
         category="urgency_pressure", weight=0.75,
     ),
@@ -112,12 +123,17 @@ PATTERN_DEFINITIONS: List[PatternDef] = [
         category="authority_impersonation", weight=0.87,
     ),
     PatternDef(
-        pattern_id="AI002", pattern_name="SIM / Account Block Threat",
+        pattern_id="AI002", pattern_name="SIM / Account / KYC Block Threat",
         keywords=[
             "sim will be blocked", "sim card blocked", "account will be frozen",
-            "bank account suspended", "kyc suspended", "aadhaar flagged",
+            "account will be suspended", "account will be blocked",
+            "bank account suspended", "kyc suspended", "kyc expired",
+            "kyc update", "update kyc", "update your kyc", "complete your kyc",
+            "pan expired", "update your pan", "yono suspended", "yono blocked",
+            "sbi yono kyc", "aadhaar flagged", "electricity will be disconnected",
+            "power will be cut", "echallan pending", "challan overdue",
         ],
-        category="authority_impersonation", weight=0.82,
+        category="authority_impersonation", weight=0.84,
     ),
     # --- Personal Threat ---
     PatternDef(

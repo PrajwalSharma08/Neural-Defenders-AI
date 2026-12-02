@@ -120,6 +120,44 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertIn(data["verdict"], ["HUMAN", "AI_SUSPECTED", "AI_DETECTED", "DEGRADED_SIGNAL", "LISTENING"])
         self.assertEqual(len(data["attestation_hash"]), 64)
 
+    def test_websocket_voice_stream_and_silence_reset(self):
+        """Verify live WS binary PCM streaming responds and resets cleanly on silence gaps."""
+        sr = 16000
+        chunk_samples = 4096
+        silence_bytes = np.zeros(chunk_samples, dtype=np.int16).tobytes()
+        t = np.linspace(0, chunk_samples / sr, chunk_samples, endpoint=False)
+        tone_bytes = (np.sin(2 * np.pi * 220 * t) * 8000).astype(np.int16).tobytes()
+
+        with client.websocket_connect("/ws/voice-stream") as ws:
+            ws.send_json({"action": "start", "session_id": "ws-test-session", "sample_rate": 16000})
+            ack = ws.receive_json()
+            self.assertEqual(ack["action"], "session_started")
+
+            ws.send_json({"action": "ping"})
+            pong = ws.receive_json()
+            self.assertEqual(pong["action"], "pong")
+
+            # Send silence -> should remain SILENCE
+            ws.send_bytes(silence_bytes)
+            r_sil = ws.receive_json()
+            self.assertEqual(r_sil["verdict"], "SILENCE")
+
+            # Send active tone -> speech accumulates
+            for _ in range(4):
+                ws.send_bytes(tone_bytes)
+                r_act = ws.receive_json()
+            self.assertGreater(r_act["speech_seconds"], 0.8)
+
+            # Send >= 0.7s silence -> resets accumulated speech_seconds cleanly
+            for _ in range(4):
+                ws.send_bytes(silence_bytes)
+                r_rst = ws.receive_json()
+            self.assertEqual(r_rst["speech_seconds"], 0.0)
+
+            ws.send_json({"action": "end_session"})
+            summary = ws.receive_json()
+            self.assertEqual(summary["action"], "session_summary")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

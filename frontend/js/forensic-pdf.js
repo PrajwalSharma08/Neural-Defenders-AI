@@ -90,10 +90,11 @@ window.ForensicPdf = {
       generateBtn.disabled = true;
     }
 
-    // 1. Try Backend ReportLab server if configured and reachable
+    // 1. Try Backend ReportLab server if configured and at least one telemetry record exists
     let backendSuccess = false;
     try {
-      if (window.SentinelApp && typeof window.SentinelApp.getApiUrl === 'function') {
+      const hasAnyTelemetry = Boolean(shared.voice_data || shared.url_data || shared.sms_data);
+      if (hasAnyTelemetry && window.SentinelApp && typeof window.SentinelApp.getApiUrl === 'function') {
         const apiUrl = window.SentinelApp.getApiUrl('/api/v1/forensic-report');
         const payload = {
           session_id: shared.session_id || 'SSH-' + Math.random().toString(36).substring(2, 10).toUpperCase(),

@@ -117,7 +117,10 @@ def volatile_audio_buffer(raw_pcm: bytes) -> Generator[io.BytesIO, None, None]:
     finally:
         bio.seek(0)
         bio.truncate(0)
+        bio.close()
         zeroize_buffer(buf_array)
+        if locked and buf_addr:
+            _unlock_pages(buf_addr, len(buf_array))
         if locked and buf_addr:
             _unlock_pages(buf_addr, len(buf_array))
         logger.debug("TEE: buffer zeroized and memory released")

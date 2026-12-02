@@ -195,17 +195,19 @@ def generate_forensic_pdf(
         voice_rows = [
             ["Metric", "Value"],
             ["Session ID", str(voice_data.get("session_id", "N/A"))],
-            ["Total Chunks Analysed", str(voice_data.get("total_chunks", 0))],
-            ["Duration", f"{voice_data.get('duration_seconds', 0):.1f} s"],
-            ["Mean Risk Score", f"{voice_data.get('mean_risk_score', 0):.4f}"],
-            ["Peak Risk Score", f"{voice_data.get('peak_risk_score', 0):.4f}"],
-            ["Red Alerts Dispatched", str(voice_data.get("red_alerts_fired", 0))],
+            ["Total Chunks Analysed", str(voice_data.get("total_chunks", voice_data.get("chunk_index", 0) + 1))],
+            ["Duration", f"{voice_data.get('duration_seconds', voice_data.get('speech_seconds', 0)):.1f} s"],
+            ["Mean Risk Score", f"{(voice_data.get('mean_risk_score') if voice_data.get('mean_risk_score') is not None else voice_data.get('risk_score', 0)):.4f}"],
+            ["Peak Risk Score", f"{(voice_data.get('peak_risk_score') if voice_data.get('peak_risk_score') is not None else voice_data.get('risk_score', 0)):.4f}"],
+            ["Red Alerts Dispatched", str(voice_data.get("red_alerts_fired", 1 if voice_data.get("red_alert") else 0))],
         ]
         vt = Table(voice_rows, colWidths=[5.5 * cm, 12.5 * cm])
         vt.setStyle(_table_style(header_color=COLOR_CYAN))
         story.append(vt)
 
         chain = voice_data.get("attestation_chain", [])
+        if not chain and voice_data.get("attestation_hash"):
+            chain = [str(voice_data.get("attestation_hash"))]
         if chain:
             story.append(Spacer(1, 0.15 * cm))
             story.append(Paragraph("TEE Attestation Tokens (Volatile Zero-Disk SHA-256 Hashes):", styles["body"]))
