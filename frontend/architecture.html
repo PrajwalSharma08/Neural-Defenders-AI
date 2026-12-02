@@ -594,39 +594,39 @@
           3.2 Benchmark Dataset & Empirical Performance Validation
         </h4>
         <p style="color: #94a3b8; font-size: 0.85rem; margin-bottom: 1.25rem;">
-          Trained and validated on <strong>30,400 Multi-Lingual & In-The-Wild Audio Samples</strong> (15,200 Real Human + 15,200 AI Synthetic across 14 language and YouTube conversational categories) with <strong>12dB Cellular Noise</strong> injection.
+          Trained and validated on <strong>6,900 Balanced Multi-Lingual Audio Samples</strong> (3,450 Real Human + 3,450 AI Synthetic across 13 Indian &amp; English categories) with multi-condition Speaker, Laptop Mic &amp; Room Reverb augmentations.
         </p>
 
         <div class="grid-metrics">
           <div class="metric-card" style="border-color: rgba(52, 211, 153, 0.3);">
-            <div class="metric-lbl">Accuracy</div>
-            <div class="metric-val" style="color: #34d399;">99.4%</div>
-            <div style="font-size: 0.72rem; color: #64748b;">Holdout Test (99.40% CV)</div>
+            <div class="metric-lbl">Clean / Speaker Acc</div>
+            <div class="metric-val" style="color: #34d399;">99.0%</div>
+            <div style="font-size: 0.72rem; color: #64748b;">Holdout: 95.83% Overall</div>
           </div>
           <div class="metric-card" style="border-color: rgba(56, 189, 248, 0.3);">
-            <div class="metric-lbl">Precision</div>
-            <div class="metric-val" style="color: #38bdf8;">99.4%</div>
-            <div style="font-size: 0.72rem; color: #64748b;">Low False Alarms</div>
+            <div class="metric-lbl">Laptop Mic Guard</div>
+            <div class="metric-val" style="color: #38bdf8;">98.8%</div>
+            <div style="font-size: 0.72rem; color: #64748b;">Low False Alarms (254/260 HU)</div>
           </div>
           <div class="metric-card" style="border-color: rgba(251, 191, 36, 0.3);">
-            <div class="metric-lbl">Recall / Sensitivity</div>
-            <div class="metric-val" style="color: #fbbf24;">99.4%</div>
-            <div style="font-size: 0.72rem; color: #64748b;">Deepfake Catch Rate (616/620)</div>
+            <div class="metric-lbl">Speaker AI Recall</div>
+            <div class="metric-val" style="color: #fbbf24;">100%</div>
+            <div style="font-size: 0.72rem; color: #64748b;">Deepfake Catch (260/260)</div>
           </div>
           <div class="metric-card" style="border-color: rgba(192, 132, 252, 0.3);">
-            <div class="metric-lbl">F1-Score</div>
-            <div class="metric-val" style="color: #c084fc;">99.4%</div>
-            <div style="font-size: 0.72rem; color: #64748b;">Harmonic Mean</div>
+            <div class="metric-lbl">Real Room Acc</div>
+            <div class="metric-val" style="color: #c084fc;">96.0%</div>
+            <div style="font-size: 0.72rem; color: #64748b;">5-Fold CV: 95.94%</div>
           </div>
           <div class="metric-card" style="border-color: rgba(52, 211, 153, 0.3);">
             <div class="metric-lbl">ROC-AUC</div>
-            <div class="metric-val" style="color: #34d399;">0.9999</div>
-            <div style="font-size: 0.72rem; color: #64748b;">Discrimination Power</div>
+            <div class="metric-val" style="color: #34d399;">0.9930</div>
+            <div style="font-size: 0.72rem; color: #64748b;">Overall Discrimination</div>
           </div>
           <div class="metric-card" style="border-color: rgba(248, 113, 113, 0.3);">
-            <div class="metric-lbl">Equal Error Rate (EER)</div>
-            <div class="metric-val" style="color: #f87171;">0.6%</div>
-            <div style="font-size: 0.72rem; color: #64748b;">SOTA Minimal Error</div>
+            <div class="metric-lbl">Clean Error Rate</div>
+            <div class="metric-val" style="color: #f87171;">1.0%</div>
+            <div style="font-size: 0.72rem; color: #64748b;">98.98% Clean Acc</div>
           </div>
           <div class="metric-card" style="border-color: rgba(56, 189, 248, 0.3);">
             <div class="metric-lbl">Latency</div>
@@ -784,7 +784,7 @@
   </div>
 
   <!-- Master App Script -->
-  <script src="./js/app.js?v=4.0"></script>
+  <script src="./js/app.js?v=4.4"></script>
 
   <!-- Interactive Search & Filtering Script -->
   <script>

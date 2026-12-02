@@ -2,7 +2,7 @@
  * SentinelShield AI — Production Service Worker (PWA Full Feature Suite)
  */
 
-const CACHE_NAME = 'sentinelshield-v5.3';
+const CACHE_NAME = 'sentinelshield-v5.4';
 const OFFLINE_URL = './index.html';
 
 const ASSETS_TO_CACHE = [
@@ -15,11 +15,11 @@ const ASSETS_TO_CACHE = [
   './404.html',
   './css/style.css',
   './css/linkguard.css',
-  './js/app.js',
-  './js/voice-dsp-model.js',
-  './js/voice-shield.js',
-  './js/link-shield-controller.js',
-  './js/forensic-pdf.js',
+  './js/app.js?v=4.4',
+  './js/voice-dsp-model.js?v=4.4',
+  './js/voice-shield.js?v=4.4',
+  './js/link-shield-controller.js?v=4.4',
+  './js/forensic-pdf.js?v=4.4',
   './js/libs/jspdf.umd.min.js',
   './js/libs/jsqr.min.js',
   './manifest.json',
@@ -71,7 +71,7 @@ self.addEventListener('fetch', (event) => {
         return networkResponse;
       })
       .catch(() => {
-        return caches.match(event.request).then((cachedResponse) => {
+        return caches.match(event.request, { ignoreSearch: true }).then((cachedResponse) => {
           if (cachedResponse) return cachedResponse;
           if (event.request.headers.get('accept')?.includes('text/html')) {
             return caches.match(OFFLINE_URL);

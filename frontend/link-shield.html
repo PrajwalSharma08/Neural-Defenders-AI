@@ -686,6 +686,57 @@
     </div>
 
     <!-- ====================================================================
+         Live SMS & Digital Arrest Extortion Analyzer (Matches /api/v1/scan-message)
+         ==================================================================== -->
+    <div id="smsShieldSection" class="glass-panel" style="padding: 1.75rem; margin-top: 1.5rem; border: 1px solid rgba(139, 92, 246, 0.35);">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem; flex-wrap: wrap; gap: 0.5rem;">
+        <h3 style="font-size: 1.2rem; font-weight: 800; color: var(--text-main);">
+          📩 Real-Time SMS &amp; Digital Arrest Extortion Shield
+        </h3>
+        <span class="badge badge-safe">AHO-CORASICK 11-VECTOR ENGINE</span>
+      </div>
+      <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 1rem; line-height: 1.5;">
+        Paste any suspicious SMS, WhatsApp forward, KYC block warning, or Digital Arrest threat text to detect CBI/TRAI impersonation, urgency traps, and financial extortion — and automatically attach findings to your Section 65B PDF Dossier.
+      </p>
+
+      <div style="display: flex; flex-direction: column; gap: 0.75rem;">
+        <textarea id="smsInput" rows="3" placeholder="Paste suspicious SMS / WhatsApp text here (e.g. 'Dear customer your SBI YONO KYC is suspended today, update immediately...')" style="width: 100%; background: rgba(0,0,0,0.35); border: 1px solid var(--glass-border); border-radius: 10px; padding: 0.85rem 1rem; color: var(--text-main); font-family: var(--font-sans); font-size: 0.88rem; resize: vertical; outline: none;"></textarea>
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem;">
+          <div class="demo-pills-row" style="margin-top: 0;">
+            <span style="font-size: 0.75rem; color: var(--text-muted); font-weight: 600;">Test SMS Presets:</span>
+            <button type="button" class="demo-pill-btn sms-demo-pill" data-sms="This is CBI officer. Non-bailable arrest warrant issued. Stay on video call, do not tell anyone, transfer Rs 25000 within 2 hours to RBI safe account.">🚨 Digital Arrest (CBI)</button>
+            <button type="button" class="demo-pill-btn sms-demo-pill" data-sms="Dear customer, your SBI YONO KYC expired today! Your bank account will be blocked. Click link to update immediately: http://sbi-kyc-update.xyz">🏦 Fake SBI KYC</button>
+            <button type="button" class="demo-pill-btn sms-demo-pill" data-sms="TRAI notice: your SIM will be blocked within 2 hours due to illegal parcel customs seizure. Pay settlement amount now.">📵 TRAI / Customs</button>
+            <button type="button" class="demo-pill-btn sms-demo-pill" data-sms="Your login OTP is 394821 for Amazon. Do not share this OTP with anyone.">✅ Genuine OTP</button>
+          </div>
+          <div style="display: flex; gap: 0.5rem;">
+            <button type="button" class="quick-tool-btn" id="btnClearSmsInput">✕ Clear</button>
+            <button type="button" class="btn-primary" id="btnScanSmsSubmit" style="padding: 0.55rem 1.25rem; background: linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%);">
+              <span>🛡️ SCAN MESSAGE</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SMS Scan Output Container -->
+      <div id="smsResultCard" class="glass-card" style="margin-top: 1.15rem; display: none;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.75rem;">
+          <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+            <span id="smsVerdictPill" class="verdict-pill verdict-standby">STANDBY</span>
+            <span style="font-family: var(--font-mono); font-size: 0.85rem; font-weight: 700; color: var(--text-main);">
+              Threat Score: <strong id="smsThreatScoreText" style="color: var(--accent-cyan);">0%</strong>
+            </span>
+          </div>
+          <span id="smsScanMsText" style="font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted);">— ms</span>
+        </div>
+
+        <div id="smsActionBanner" style="padding: 0.7rem 0.9rem; border-radius: 8px; font-size: 0.82rem; margin-bottom: 0.75rem; background: rgba(6, 182, 212, 0.1); border: 1px solid rgba(6, 182, 212, 0.25); color: var(--text-main);"></div>
+
+        <div id="smsPatternsList" style="display: flex; flex-wrap: wrap; gap: 0.5rem;"></div>
+      </div>
+    </div>
+
+    <!-- ====================================================================
          Mobile Option 2: Live In-App Phishing & Malicious Link Interceptor Sandbox Simulator
          ==================================================================== -->
     <div id="mobileSandboxSection" class="glass-panel" style="padding: 1.75rem; margin-top: 1.5rem; border: 1px solid rgba(6, 182, 212, 0.35);">
@@ -1083,10 +1134,10 @@
   </div>
 
   <!-- JavaScript Modules & Controller -->
-  <script src="./js/app.js?v=4.0"></script>
-  <script src="./js/forensic-pdf.js?v=4.0"></script>
+  <script src="./js/app.js?v=4.4"></script>
+  <script src="./js/forensic-pdf.js?v=4.4"></script>
   <script src="./js/libs/jsqr.min.js"></script>
-  <script src="./js/link-shield-controller.js?v=4.0"></script>
+  <script src="./js/link-shield-controller.js?v=4.4"></script>
 
   <!-- Service Worker Registration -->
   <script>

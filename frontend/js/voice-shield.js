@@ -96,8 +96,28 @@ window.VoiceShield = {
     await this.startStreaming();
   },
 
+  resetSessionState() {
+    this.chunkBuffer = [];
+    this.sampleCount = 0;
+    this.smoothedRisk = 0.0;
+    this.speechAccumSeconds = 0.0;
+    this.humanSpeechFrames = 0;
+    this.ambientFramesCount = 0;
+    this.ambientNoiseFloor = 0.01;
+    this.ambientHpFloor = 0.004;
+    this.ambientSilenceSecs = 0.0;
+    this.slidingHistory = [];
+    this._offlineStartIdx = 0;
+    this._offlineSilentSecs = 0.0;
+    this._lastInstantAiRisk = 0.12;
+    this._lastVerdict = null;
+    this._aiConfirmStreak = 0;
+    this.hasBackendWs = false;
+  },
+
   async startStreaming() {
     this.isStreaming = true;
+    this.resetSessionState();
     const micBtn = document.getElementById('btnToggleMic');
     const micStatusText = document.getElementById('micStatusText');
     if (micBtn) {
@@ -106,14 +126,9 @@ window.VoiceShield = {
     }
     if (micStatusText) micStatusText.textContent = "LISTENING (16kHz PCM WebAudio)...";
 
-    this.speechAccumSeconds = 0;
-    this.ambientFramesCount = 0;
-    this.ambientNoiseFloor = 0.01; // Initialize to prevent NaN in VAD
-
     // 1. Setup WebAudio Microphone Stream first so we know true hardware sample rate,
     //    then stream resampled 16 kHz PCM int16 frames over WebSocket if backend is local.
     const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    this.hasBackendWs = false;
 
     try {
       let stream = null;
@@ -185,6 +200,10 @@ window.VoiceShield = {
                 }
                 if (msg.risk_score !== undefined) {
                   this.hasBackendWs = true;
+                  const micStatusEl = document.getElementById('micStatusText');
+                  if (micStatusEl && this.isStreaming) {
+                    micStatusEl.textContent = "LIVE • Python Backend ML (44-Feature HGB+RF)";
+                  }
                   this.updateResults(msg);
                 }
               } catch (e) {
@@ -216,12 +235,6 @@ window.VoiceShield = {
 
       this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
       this.freqDataArray = new Uint8Array(this.analyser.frequencyBinCount);
-
-      this.chunkBuffer = [];
-      this.sampleCount = 0;
-      this.smoothedRisk = 0.0;
-      this.speechAccumSeconds = 0.0;
-      this.humanSpeechFrames = 0;
 
       this.processor.onaudioprocess = (e) => {
         if (!this.isStreaming) return;
@@ -418,6 +431,7 @@ window.VoiceShield = {
             this.speechAccumSeconds = 0.0;
             this._lastInstantAiRisk = 0.12;
             this._lastVerdict = null;
+            this._aiConfirmStreak = 0;
           }
         } else {
           this._offlineSilentSecs = 0.0;
@@ -498,10 +512,19 @@ window.VoiceShield = {
             isAI = verdict === "AI_DETECTED" || verdict === "AI_WHISPER_DETECTED";
             isHuman = !isAI;
           } else if (instantAiRisk >= 0.52) {
-            isAI = true;
-            targetRisk = 0.83 + Math.min(0.14, (instantAiRisk - 0.52) * 0.29);
-            verdict = (dbSPL < 48 && rms < 0.005) ? "AI_WHISPER_DETECTED" : "AI_DETECTED";
+            this._aiConfirmStreak = (this._aiConfirmStreak || 0) + 1;
+            const alreadyAiLocked = this._lastVerdict === "AI_DETECTED" || this._lastVerdict === "AI_WHISPER_DETECTED";
+            if (alreadyAiLocked || this._aiConfirmStreak >= 2 || instantAiRisk >= 0.90) {
+              isAI = true;
+              targetRisk = 0.83 + Math.min(0.14, (instantAiRisk - 0.52) * 0.29);
+              verdict = (dbSPL < 48 && rms < 0.005) ? "AI_WHISPER_DETECTED" : "AI_DETECTED";
+            } else {
+              // Single onset window requires a second confirming window before red-locking AI_DETECTED
+              targetRisk = 0.46 + Math.min(0.12, (instantAiRisk - 0.52) * 0.30);
+              verdict = "AI_SUSPECTED";
+            }
           } else {
+            this._aiConfirmStreak = 0;
             isHuman = true;
             targetRisk = 0.05 + Math.min(0.14, instantAiRisk * 0.25);
             verdict = (dbSPL < 48 && rms < 0.005) ? "HUMAN_WHISPER" : "HUMAN";
@@ -509,16 +532,21 @@ window.VoiceShield = {
           this._lastVerdict = verdict;
         }
 
-        if (this.smoothedRisk === 0.0 || this.smoothedRisk === undefined || (isSpeaking && rfProb !== null && this.speechAccumSeconds <= 1.25)) {
+        if (this.smoothedRisk === 0.0 || this.smoothedRisk === undefined) {
           this.smoothedRisk = targetRisk;
         } else if (!inPauseOrTail) {
           // Asymmetric hysteresis: resist momentary echo-dip drops when AI was already locked, settle smoothly on sustained speech
-          const alpha = (targetRisk < this.smoothedRisk && this.smoothedRisk >= 0.65) ? 0.22 : 0.55;
+          const alpha = (targetRisk < this.smoothedRisk && this.smoothedRisk >= 0.65) ? 0.22 : (this.speechAccumSeconds <= 1.25 ? 0.65 : 0.55);
           this.smoothedRisk = this.smoothedRisk * (1.0 - alpha) + targetRisk * alpha;
           if (verdict === "HUMAN" && this.smoothedRisk >= 0.55) {
             verdict = "AI_SUSPECTED";
             this._lastVerdict = verdict;
           }
+        }
+
+        const micStatusEl = document.getElementById('micStatusText');
+        if (micStatusEl && !this.hasBackendWs) {
+          micStatusEl.textContent = "LIVE • Client Edge DSP (Hybrid 40-Feature Model)";
         }
 
         if (this.hasBackendWs) {

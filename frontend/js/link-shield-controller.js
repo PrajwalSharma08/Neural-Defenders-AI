@@ -4,6 +4,21 @@
  * Typosquatting heuristics, and privacy parameter stripper.
  */
 
+// Exact client mirror of backend/services/sms_shield.py PATTERN_DEFINITIONS (11 threat vectors)
+const SMS_PATTERN_DEFS = [
+  { pattern_id: 'DA001', pattern_name: 'CBI & Law Enforcement Arrest Warrant', category: 'digital_arrest', weight: 0.95, keywords: ['cbi arrest', 'cbi warrant', 'cbi officer', 'central bureau of investigation', 'you have been arrested', 'digital arrest', 'cyber arrest', 'under arrest', 'arrest warrant', 'non-bailable arrest warrant'] },
+  { pattern_id: 'DA002', pattern_name: 'Customs & Narcotics Seizure', category: 'digital_arrest', weight: 0.90, keywords: ['customs seizure', 'narcotics control', 'package seized', 'illegal parcel', 'drug shipment', 'customs department', 'ncb arrest', 'narcotics bureau'] },
+  { pattern_id: 'DA003', pattern_name: 'Police Enforcement Threat', category: 'digital_arrest', weight: 0.88, keywords: ['police will arrive', 'cops are coming', 'fir registered', 'non-bailable warrant', 'nbw issued', 'arrest warrant issued', 'chargesheet filed', 'cybercrime fir'] },
+  { pattern_id: 'FE001', pattern_name: 'Immediate Money Transfer Demand', category: 'financial_extortion', weight: 0.92, keywords: ['transfer money immediately', 'send money now', 'transfer to safe account', 'safe account', 'rbi safe account', 'supreme court deposit', 'pay fine immediately', 'penalty payment', 'settlement amount', 'transfer rs', 'pay immediately'] },
+  { pattern_id: 'FE002', pattern_name: 'Gift Card / Crypto Extortion', category: 'financial_extortion', weight: 0.85, keywords: ['buy gift card', 'send bitcoin', 'send usdt', 'crypto payment', 'google play card', 'itunes card', 'amazon gift card payment'] },
+  { pattern_id: 'FE003', pattern_name: 'Phishing Shortener & UPI Collect Lure', category: 'financial_extortion', weight: 0.78, keywords: ['bit.ly/', 'tinyurl.com/', 'is.gd/', 'cutt.ly/', 't.ly/', 'approve upi collect', 'enter upi pin to receive', 'claim prize money', 'kbc lottery', 'lottery winner'] },
+  { pattern_id: 'UP001', pattern_name: '2-Hour / Immediate Deadline', category: 'urgency_pressure', weight: 0.75, keywords: ['2 hour deadline', 'two hour deadline', 'within 2 hours', '30 minutes remaining', 'last chance', 'immediate action required', 'do not delay', 'act now or', 'time is running out', 'update immediately', 'verify immediately', 'click link to update', 'click here to update'] },
+  { pattern_id: 'UP002', pattern_name: 'Secrecy Instruction', category: 'urgency_pressure', weight: 0.80, keywords: ['do not tell anyone', 'keep this confidential', "don't inform family", "don't call police", 'stay on the call', 'disconnect at your own risk'] },
+  { pattern_id: 'AI001', pattern_name: 'Government Agency Impersonation', category: 'authority_impersonation', weight: 0.87, keywords: ['rrb officer', 'income tax raid', 'ed officer', 'enforcement directorate', 'ici officer', 'trai', 'telecom authority', 'supreme court bench', 'high court notice', 'ministry of finance'] },
+  { pattern_id: 'AI002', pattern_name: 'SIM / Account / KYC Block Threat', category: 'authority_impersonation', weight: 0.84, keywords: ['sim will be blocked', 'sim card blocked', 'account will be frozen', 'account will be suspended', 'account will be blocked', 'bank account suspended', 'kyc suspended', 'kyc expired', 'kyc update', 'update kyc', 'update your kyc', 'complete your kyc', 'pan expired', 'update your pan', 'yono suspended', 'yono blocked', 'sbi yono kyc', 'aadhaar flagged', 'electricity will be disconnected', 'power will be cut', 'echallan pending', 'challan overdue'] },
+  { pattern_id: 'PT001', pattern_name: 'Physical Harm Threat', category: 'personal_threat', weight: 0.97, keywords: ['your family will suffer', 'we know where you live', 'harm will come', 'gangster threat', 'goonda sent'] }
+];
+
 // Tracking parameters database (UTM, Social, Ad networks, Affiliate)
 const TRACKING_PARAMS = new Set([
   'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'utm_id', 'utm_source_platform',
@@ -124,10 +139,10 @@ class CyberLinkShieldApp {
     }
 
     // Demo quick pills with active state
-    document.querySelectorAll('.demo-pill-btn').forEach(pill => {
+    document.querySelectorAll('.demo-pill-btn:not(.sms-demo-pill)').forEach(pill => {
       pill.onclick = (e) => {
         e.preventDefault();
-        document.querySelectorAll('.demo-pill-btn').forEach(p => p.classList.remove('active-pill'));
+        document.querySelectorAll('.demo-pill-btn:not(.sms-demo-pill)').forEach(p => p.classList.remove('active-pill'));
         pill.classList.add('active-pill');
         const url = pill.getAttribute('data-url');
         if (url) {
@@ -135,6 +150,35 @@ class CyberLinkShieldApp {
           this.scanUrl(url);
           this.showToast(`Selected demo: ${pill.textContent.trim()}`, 'info');
         }
+      };
+    });
+
+    // SMS & Digital Arrest Shield listeners
+    const smsInput = document.getElementById('smsInput');
+    const btnScanSms = document.getElementById('btnScanSmsSubmit');
+    const btnClearSms = document.getElementById('btnClearSmsInput');
+    if (btnScanSms) {
+      btnScanSms.onclick = (e) => {
+        e.preventDefault();
+        this.scanSmsText(smsInput ? smsInput.value : '');
+      };
+    }
+    if (btnClearSms) {
+      btnClearSms.onclick = (e) => {
+        e.preventDefault();
+        if (smsInput) smsInput.value = '';
+        const card = document.getElementById('smsResultCard');
+        if (card) card.style.display = 'none';
+      };
+    }
+    document.querySelectorAll('.sms-demo-pill').forEach(pill => {
+      pill.onclick = (e) => {
+        e.preventDefault();
+        document.querySelectorAll('.sms-demo-pill').forEach(p => p.classList.remove('active-pill'));
+        pill.classList.add('active-pill');
+        const txt = pill.getAttribute('data-sms') || '';
+        if (smsInput) smsInput.value = txt;
+        this.scanSmsText(txt);
       };
     });
 
@@ -1325,6 +1369,150 @@ class CyberLinkShieldApp {
     });
   }
 
+  async scanSmsText(rawText) {
+    const text = (rawText || '').trim();
+    if (!text) {
+      this.showToast('Please enter or select an SMS/message to scan.', 'warn');
+      return;
+    }
+
+    const t0 = performance.now();
+    let result = null;
+    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    const hasCustomBackend = !!(window.SentinelApp && window.SentinelApp.backendBaseUrl);
+
+    if (isLocalhost || hasCustomBackend) {
+      try {
+        const apiUrl = (window.SentinelApp && typeof window.SentinelApp.getApiUrl === 'function')
+          ? window.SentinelApp.getApiUrl('/api/v1/scan-message')
+          : '/api/v1/scan-message';
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), 1200);
+        const res = await fetch(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, source_channel: 'sms' }),
+          signal: controller.signal,
+        });
+        clearTimeout(tid);
+        if (res.ok) result = await res.json();
+      } catch (e) {
+        // Fall back to client-side Aho-Corasick pattern matcher on static hosting
+      }
+    }
+
+    if (!result) {
+      const lower = text.toLowerCase();
+      const matched = [];
+      for (const def of SMS_PATTERN_DEFS) {
+        const kw = def.keywords.find(k => lower.includes(k));
+        if (kw) {
+          matched.push({
+            pattern_id: def.pattern_id,
+            pattern_name: def.pattern_name,
+            matched_fragment: kw,
+            category: def.category,
+            weight: def.weight,
+          });
+        }
+      }
+      matched.sort((a, b) => b.weight - a.weight);
+
+      // Pure Safe OTP exemption check matching backend intent
+      const isBenignOtp = matched.length === 0 && /\b(otp|one time password)\b/i.test(lower) && /do not share/i.test(lower);
+      let threatScore = 0.0;
+      if (!isBenignOtp && matched.length > 0) {
+        let comp = 1.0;
+        for (const m of matched) comp *= (1.0 - m.weight);
+        threatScore = +(1.0 - comp).toFixed(4);
+      }
+
+      const hasDigitalArrest = matched.some(p => p.category === 'digital_arrest');
+      let verdict = 'SAFE';
+      let action = 'No significant threat indicators detected.';
+      if (hasDigitalArrest && threatScore > 0.65) {
+        verdict = 'DIGITAL_ARREST_DETECTED';
+        action = 'Immediately hang up. Contact cybercrime helpline 1930. Do NOT transfer money.';
+      } else if (threatScore > 0.65) {
+        verdict = 'SCAM_DETECTED';
+        action = 'High scam probability. Do not comply with demands. Report to 1930.';
+      } else if (threatScore > 0.30) {
+        verdict = 'SUSPICIOUS';
+        action = 'Exercise caution. Verify sender identity through official channels.';
+      }
+
+      result = {
+        source_channel: 'sms',
+        matched_patterns: matched,
+        total_patterns_matched: matched.length,
+        threat_score: threatScore,
+        verdict,
+        recommended_action: action,
+        scan_ms: +Math.max(0.5, performance.now() - t0).toFixed(2),
+      };
+    }
+
+    if (window.SentinelApp && window.SentinelApp.sharedForensicData) {
+      window.SentinelApp.sharedForensicData.sms_data = result;
+    }
+
+    this.renderSmsResult(result);
+    const toastKind = result.verdict === 'SAFE' ? 'success' : (result.verdict === 'SUSPICIOUS' ? 'warn' : 'error');
+    this.showToast(`SMS Scan: ${result.verdict} (${result.total_patterns_matched || 0} vectors)`, toastKind);
+  }
+
+  renderSmsResult(res) {
+    const card = document.getElementById('smsResultCard');
+    const pill = document.getElementById('smsVerdictPill');
+    const scoreEl = document.getElementById('smsThreatScoreText');
+    const msEl = document.getElementById('smsScanMsText');
+    const actionEl = document.getElementById('smsActionBanner');
+    const patternsEl = document.getElementById('smsPatternsList');
+    if (!card) return;
+
+    card.style.display = 'block';
+    const pct = Math.round((res.threat_score || 0) * 100);
+    if (scoreEl) {
+      scoreEl.textContent = `${pct}%`;
+      scoreEl.style.color = pct >= 65 ? 'var(--accent-crimson)' : (pct >= 30 ? 'var(--accent-amber)' : 'var(--accent-emerald)');
+    }
+    if (msEl) msEl.textContent = `Scanned in ${(res.scan_ms || 1).toFixed(2)} ms`;
+
+    if (pill) {
+      pill.className = 'verdict-pill';
+      if (res.verdict === 'DIGITAL_ARREST_DETECTED' || res.verdict === 'SCAM_DETECTED') {
+        pill.classList.add('verdict-ai');
+        pill.textContent = `🚨 ${res.verdict.replace(/_/g, ' ')}`;
+      } else if (res.verdict === 'SUSPICIOUS') {
+        pill.classList.add('verdict-suspect');
+        pill.textContent = '⚠️ SUSPICIOUS MESSAGE';
+      } else {
+        pill.classList.add('verdict-human');
+        pill.textContent = '✅ SAFE / LEGITIMATE';
+      }
+    }
+
+    if (actionEl) {
+      const danger = res.verdict === 'DIGITAL_ARREST_DETECTED' || res.verdict === 'SCAM_DETECTED';
+      actionEl.style.background = danger ? 'rgba(239, 68, 68, 0.14)' : (res.verdict === 'SUSPICIOUS' ? 'rgba(245, 158, 11, 0.14)' : 'rgba(16, 185, 129, 0.12)');
+      actionEl.style.borderColor = danger ? 'rgba(239, 68, 68, 0.35)' : (res.verdict === 'SUSPICIOUS' ? 'rgba(245, 158, 11, 0.35)' : 'rgba(16, 185, 129, 0.3)');
+      actionEl.textContent = res.recommended_action || '';
+    }
+
+    if (patternsEl) {
+      const pats = res.matched_patterns || [];
+      if (pats.length === 0) {
+        patternsEl.innerHTML = '<span style="font-size: 0.78rem; color: var(--accent-emerald);">🛡️ Zero Digital Arrest, Fake KYC, or Extortion signatures matched.</span>';
+      } else {
+        const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        patternsEl.innerHTML = pats.map(p => (
+          `<span style="display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.35rem 0.65rem; border-radius: 9999px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); font-size: 0.75rem; color: #fca5a5;">
+            <strong>${esc(p.pattern_id)}</strong> ${esc(p.pattern_name)} (<em>"${esc(p.matched_fragment)}"</em>)
+          </span>`
+        )).join('');
+      }
+    }
+  }
 }
 
 // Global Singleton & Class Export

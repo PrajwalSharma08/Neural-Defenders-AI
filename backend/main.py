@@ -258,12 +258,16 @@ async def voice_stream_ws(websocket: WebSocket) -> None:
     accumulated_speech_seconds: float = 0.0
     consecutive_silence_seconds: float = 0.0
     last_alert_dispatch_ts: float = 0.0
+    last_calibrated_result: VoiceAnalysisResponse | None = None
 
     logger.info("WS connection established: session=%s", session_id)
 
     try:
         while True:
             message = await asyncio.wait_for(websocket.receive(), timeout=60.0)
+            if message.get("type") == "websocket.disconnect":
+                logger.info("WS disconnected cleanly: session=%s (processed %d chunks)", session_id, chunk_index)
+                break
 
             # JSON Control Messages
             if "text" in message:
@@ -286,6 +290,8 @@ async def voice_stream_ws(websocket: WebSocket) -> None:
                     session_results.clear()
                     speech_buffer.clear()
                     accumulated_speech_seconds = 0.0
+                    consecutive_silence_seconds = 0.0
+                    last_calibrated_result = None
                     logger.info("WS session initialized: %s @ %dHz", session_id, sample_rate)
                     await websocket.send_json({"action": "session_started", "session_id": session_id})
 
@@ -353,23 +359,42 @@ async def voice_stream_ws(websocket: WebSocket) -> None:
                     accumulated_speech_seconds += chunk_secs
                 else:
                     consecutive_silence_seconds += chunk_secs
-                    if consecutive_silence_seconds >= 0.65 and len(speech_buffer) > 0:
-                        # Reset buffer on pause so switching Human <-> External AI Speaker responds immediately
+                    if consecutive_silence_seconds >= 0.95 and len(speech_buffer) > 0:
+                        # Reset buffer only after >= 0.95s silence so brief conversational pauses stay stable
                         speech_buffer.clear()
                         accumulated_speech_seconds = 0.0
+                        last_calibrated_result = None
 
-                eval_payload = bytes(speech_buffer) if (is_chunk_voiced and len(speech_buffer) >= 64) else raw_pcm
-
-                loop = asyncio.get_running_loop()
-                result = await loop.run_in_executor(
-                    None,
-                    analyze_audio_chunk,
-                    eval_payload,
-                    session_id,
-                    chunk_index,
-                    sample_rate,
-                    accumulated_speech_seconds,
+                in_pause_hold = (
+                    not is_chunk_voiced
+                    and consecutive_silence_seconds < 0.90
+                    and last_calibrated_result is not None
                 )
+
+                if in_pause_hold:
+                    result = last_calibrated_result.model_copy(
+                        update={
+                            "chunk_index": chunk_index,
+                            "speech_seconds": round(accumulated_speech_seconds, 2),
+                            "is_speaking": False,
+                            "red_alert": False,
+                        }
+                    )
+                else:
+                    eval_payload = bytes(speech_buffer) if (is_chunk_voiced and len(speech_buffer) >= 64) else raw_pcm
+
+                    loop = asyncio.get_running_loop()
+                    result = await loop.run_in_executor(
+                        None,
+                        analyze_audio_chunk,
+                        eval_payload,
+                        session_id,
+                        chunk_index,
+                        sample_rate,
+                        accumulated_speech_seconds,
+                    )
+                    if result.verdict in ("AI_DETECTED", "AI_SUSPECTED", "HUMAN", "HUMAN_WHISPER"):
+                        last_calibrated_result = result
                 session_results.append(result)
                 chunk_index += 1
 
