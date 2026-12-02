@@ -336,11 +336,12 @@ async def voice_stream_ws(websocket: WebSocket) -> None:
                 if not raw_pcm:
                     continue
 
-                # Quick energy check for silence & speaker-switch boundary reset
+                # Quick energy & HPF check so low fan hum does not stall silence-reset between speakers
                 pcm_arr = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
                 chunk_rms = float(np.sqrt(np.mean(pcm_arr ** 2))) if len(pcm_arr) > 0 else 0.0
+                chunk_hp = float(np.sqrt(np.mean(np.diff(pcm_arr) ** 2))) if len(pcm_arr) > 1 else chunk_rms
                 chunk_secs = len(raw_pcm) / max(1, sample_rate * 2)
-                is_chunk_voiced = chunk_rms >= 0.010
+                is_chunk_voiced = (chunk_rms >= 0.006 and chunk_hp >= 0.0035) or chunk_rms >= 0.025
 
                 if is_chunk_voiced:
                     consecutive_silence_seconds = 0.0

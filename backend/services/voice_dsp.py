@@ -37,13 +37,16 @@ HIGH_FREQ_BIN_START_HZ = 8_000
 FEATURE_NAMES: List[str] = [
     "rel_rms_var", "dyn_ratio",
     "mean_zcr", "std_zcr",
-    "mean_flux", "std_flux",
+    "d1_roughness", "crest_factor", "cent_std",
     "mean_flat", "std_flat",
-    "cent_std", "mean_corr", "std_corr", "pitch_jitter",
-    "ratio_mid_low", "ratio_hi_mid", "inband_phase_var",
+    "mean_flux", "std_flux",
+    "mean_corr", "std_corr", "pitch_jitter",
+    "ratio_mid_low", "ratio_hi_mid", "hf_ratio",
     "mfcc_1", "mfcc_2", "mfcc_3", "mfcc_4", "mfcc_5",
     "mfcc_6", "mfcc_7", "mfcc_8", "mfcc_9",
-    "mfcc_std_1", "mfcc_std_2", "mfcc_std_3", "mfcc_std_4", "mfcc_std_5",
+    "cmvn_std_1", "cmvn_std_2", "cmvn_std_3", "cmvn_std_4",
+    "cmvn_std_5", "cmvn_std_6", "cmvn_std_7", "cmvn_std_8",
+    "dmfcc_1", "dmfcc_2", "dmfcc_3", "dmfcc_4", "dmfcc_5", "dmfcc_6", "dmfcc_7",
 ]
 
 
@@ -157,6 +160,16 @@ def _create_dct_matrix(n_mfcc: int = 13, n_mels: int = 128) -> np.ndarray:
 
 _MEL_FBANK = _create_mel_filterbank(sr=16000, n_fft=2048, n_mels=128)
 _DCT_MATRIX = _create_dct_matrix(n_mfcc=13, n_mels=128)
+_HANN512 = np.hanning(512).astype(np.float32)
+_HANN2048 = np.hanning(2048).astype(np.float32)
+_FREQS512 = np.fft.rfftfreq(512, 1.0 / 16000.0)
+_M_PASS512 = (_FREQS512 >= 200) & (_FREQS512 <= 3800)
+_M_HI512 = (_FREQS512 >= 3800) & (_FREQS512 <= 7600)
+try:
+    from scipy.signal import butter as _butter, lfilter as _lfilter
+    _HP_B, _HP_A = _butter(2, 190.0 / 8000.0, btype="high")
+except Exception:
+    _HP_B, _HP_A, _lfilter = None, None, None
 
 
 def _load_ml_model() -> Optional[Dict]:
@@ -208,8 +221,11 @@ def _trim_silence_frames(y: np.ndarray, frame_len: int = 512, hop: int = 256) ->
 
 def extract_dataset_feature_vector(y_raw: np.ndarray, sr: int = 16000) -> Optional[np.ndarray]:
     """
-    Extract 29 volume-normalized & speaker-invariant acoustic biomarkers matching voice_classifier.joblib.
-    Zero dependence on absolute microphone gain or speaker volume.
+    Extract 41 room-, noise-, and speaker-invariant dual-band acoustic biomarkers:
+    - 190 Hz Butterworth high-pass strips 50/60/100Hz fan & room rumble
+    - Continuous non-overlapping active voicing gate avoids overlap edge artifacts
+    - Spectral floor subtraction inside 200-3800Hz suppresses stationary room noise
+    - Cepstral Mean/Variance Normalization (CMVN) & delta-MFCC cancel fixed speaker EQ
     """
     try:
         y = y_raw.astype(np.float32)
@@ -218,116 +234,112 @@ def extract_dataset_feature_vector(y_raw: np.ndarray, sr: int = 16000) -> Option
             y = np.interp(np.linspace(0, len(y), n_tgt, endpoint=False), np.arange(len(y)), y).astype(np.float32)
             sr = 16000
 
-        y = y - np.mean(y)
-        y = _trim_silence_frames(y)
-        if len(y) < 1024:
-            y = np.pad(y, (0, 1024 - len(y)))
+        y = y - float(np.mean(y))
         if len(y) > 80000:
             y = y[:80000]
+        if _lfilter is not None and _HP_B is not None:
+            y_hp = _lfilter(_HP_B, _HP_A, y).astype(np.float32)
+        else:
+            y_hp = np.concatenate([[0.0], np.diff(y)]).astype(np.float32)
 
-        # Normalize active waveform energy (eliminates raw microphone volume dependency)
-        raw_rms = float(np.sqrt(np.mean(y ** 2))) + 1e-6
-        yn = np.clip(y / (raw_rms * 4.0), -1.0, 1.0)
+        if len(y_hp) < 1024:
+            y_hp = np.pad(y_hp, (0, 1024 - len(y_hp)))
 
-        frame_len = 512
-        hop = 256
-        num_frames = (len(yn) - frame_len) // hop + 1
-        idx = np.arange(frame_len)[None, :] + hop * np.arange(num_frames)[:, None]
-        frames = yn[idx]
+        # Non-overlapping 256-sample active speech blocks prevent overlap edge glitches
+        nb = len(y_hp) // 256
+        blks = y_hp[: nb * 256].reshape(nb, 256)
+        b_rms = np.sqrt(np.mean(blks ** 2, axis=1) + 1e-12)
+        nfloor = float(np.percentile(b_rms, 15))
+        mask = b_rms > max(0.003, nfloor * 1.7, 0.16 * float(np.max(b_rms)))
+        if int(np.sum(mask)) >= 4:
+            act_blks = blks[mask]
+            act_rms = b_rms[mask]
+        else:
+            act_blks = blks
+            act_rms = b_rms
 
-        rms_arr = np.sqrt(np.mean(frames ** 2, axis=1))
-        rel_rms_var = float(np.std(rms_arr) / (np.mean(rms_arr) + 1e-6))
-        p90 = float(np.percentile(rms_arr, 90))
-        p10 = float(np.percentile(rms_arr, 10)) + 1e-5
+        scale = float(np.mean(act_rms)) + 1e-6
+        y_act = np.clip((act_blks / scale).reshape(-1), -6.0, 6.0)
+        if len(y_act) < 1024:
+            y_act = np.pad(y_act, (0, 1024 - len(y_act)))
+
+        rel_rms_var = float(np.std(act_rms) / scale)
+        p90 = float(np.percentile(act_rms, 90))
+        p10 = float(np.percentile(act_rms, 10)) + 1e-5
         dyn_ratio = float(min(50.0, p90 / p10))
 
-        signs = np.sign(frames)
-        zcr_arr = np.mean(np.abs(np.diff(signs, axis=1)), axis=1) / 2.0
-        mean_zcr = float(np.mean(zcr_arr))
-        std_zcr = float(np.std(zcr_arr))
+        # Estimate stationary room noise spectrum from lowest-energy 15% frames
+        nf_all = (len(y_hp) - 512) // 256 + 1
+        idx_all = np.arange(512)[None, :] + 256 * np.arange(nf_all)[:, None]
+        all_fft = np.abs(np.fft.rfft(y_hp[idx_all] * _HANN512[None, :], axis=1)) + 1e-9
+        n_spec = np.percentile(all_fft[:, _M_PASS512], 15, axis=0) / scale
 
-        win = np.hanning(frame_len).astype(np.float32)
-        Z = np.fft.rfft(frames * win[None, :], axis=1)
-        mags = np.abs(Z) + 1e-9
-        msum = np.sum(mags, axis=1, keepdims=True)
-        freqs_f = np.fft.rfftfreq(frame_len, 1.0 / sr)
-        cents = np.sum(mags * freqs_f[None, :], axis=1) / msum[:, 0]
-        cent_std = float(np.std(cents))
+        nf = (len(y_act) - 512) // 256 + 1
+        idx = np.arange(512)[None, :] + 256 * np.arange(nf)[:, None]
+        frames = y_act[idx]
+        fr_rms = np.sqrt(np.mean(frames ** 2, axis=1) + 1e-12)
 
-        p_fr = mags ** 2 + 1e-12
-        flat_arr = np.exp(np.mean(np.log(p_fr), axis=1)) / np.mean(p_fr, axis=1)
-        mean_flat = float(np.mean(flat_arr))
-        std_flat = float(np.std(flat_arr))
+        signs = frames >= 0.0
+        zcr_arr = np.mean(signs[:, 1:] != signs[:, :-1], axis=1)
+        d1 = np.sqrt(np.mean(np.diff(frames, axis=1) ** 2, axis=1) + 1e-12) / (fr_rms + 1e-6)
+        crest = np.max(np.abs(frames), axis=1) / (fr_rms + 1e-6)
 
-        m_norm = mags / (msum + 1e-8)
-        if num_frames > 1:
-            flux = np.sum(np.diff(m_norm, axis=0) ** 2, axis=1)
-            mean_flux = float(np.mean(flux))
-            std_flux = float(np.std(flux))
-        else:
-            mean_flux, std_flux = 0.0, 0.0
+        act_fft = np.abs(np.fft.rfft(frames * _HANN512[None, :], axis=1)) + 1e-9
+        den = np.maximum(act_fft[:, _M_PASS512] - 0.78 * n_spec[None, :], 0.15 * act_fft[:, _M_PASS512])
+        p_den = den ** 2 + 1e-12
+        f_sub = _FREQS512[_M_PASS512]
+        msum = np.sum(den, axis=1, keepdims=True)
+        cents = np.sum(den * f_sub[None, :], axis=1) / (msum[:, 0] + 1e-9)
+        flat_arr = np.exp(np.mean(np.log(p_den), axis=1)) / np.mean(p_den, axis=1)
 
-        # Temporal phase variance in speaker-surviving 2.2-4.2 kHz band
-        band_mask = (freqs_f >= 2200) & (freqs_f <= 4200)
-        if num_frames > 2 and np.any(band_mask):
-            ph = np.angle(Z[:, band_mask])
-            dph = np.diff(ph, axis=0)
-            inband_phase_var = float(np.mean(np.var(dph, axis=1)))
-        else:
-            inband_phase_var = 1.5
+        m_norm = den / (msum + 1e-8)
+        flux = np.sum(np.diff(m_norm, axis=0) ** 2, axis=1) if len(m_norm) > 1 else np.array([0.0])
 
-        # True lag-0 vectorized FFT autocorrelation across voiced frames
-        voiced = frames[rms_arr > 0.08]
-        if len(voiced) > 24:
-            voiced = voiced[:: max(1, len(voiced) // 24)][:24]
-        if len(voiced) > 0:
-            min_lag, max_lag = int(sr / 650), int(sr / 75)
-            n_acf = 1024
-            V_fft = np.fft.rfft(voiced, n=n_acf, axis=1)
-            acf = np.fft.irfft(V_fft * np.conj(V_fft), n=n_acf, axis=1)
-            acf0 = acf[:, 0:1] + 1e-8
-            acf_norm = acf[:, min_lag:max_lag] / acf0
-            peak_vals = np.clip(np.max(acf_norm, axis=1), 0.0, 1.0)
-            peak_lags = min_lag + np.argmax(acf_norm, axis=1)
-            mean_corr = float(np.mean(peak_vals))
-            std_corr = float(np.std(peak_vals))
-            valid_f0 = sr / peak_lags[peak_vals > 0.35]
-            if len(valid_f0) >= 3:
-                pitch_jitter = float(np.mean(np.abs(np.diff(valid_f0))) / (np.mean(valid_f0) + 1e-5))
-            else:
-                pitch_jitter = 0.02
-        else:
-            mean_corr, std_corr, pitch_jitter = 0.5, 0.1, 0.02
+        e_pass = np.sum(act_fft[:, _M_PASS512] ** 2, axis=1) + 1e-9
+        hf_ratio = float(np.mean(np.sum(act_fft[:, _M_HI512] ** 2, axis=1) / e_pass))
 
-        # In-band energy distribution (200Hz - 4.5kHz speaker passband)
-        e_low = float(np.sum(p_fr[:, (freqs_f >= 200) & (freqs_f < 1000)]))
-        e_mid = float(np.sum(p_fr[:, (freqs_f >= 1000) & (freqs_f <= 2800)]))
-        e_hi = float(np.sum(p_fr[:, (freqs_f > 2800) & (freqs_f <= 4500)]))
-        ratio_mid_low = float(e_mid / (e_low + 1e-9))
-        ratio_hi_mid = float(e_hi / (e_mid + 1e-9))
+        e1 = float(np.sum(p_den[:, f_sub < 900]))
+        e2 = float(np.sum(p_den[:, (f_sub >= 900) & (f_sub < 2200)]))
+        e3 = float(np.sum(p_den[:, f_sub >= 2200]))
+        r21 = float(e2 / (e1 + 1e-9))
+        r32 = float(e3 / (e2 + 1e-9))
 
-        # Vectorized 2048 FFT MFCC[1..9] + MFCC std[1..5] (omits MFCC[0] loudness)
-        hop_m = 1024
-        win_m = np.hanning(2048).astype(np.float32)
-        y_pad = yn if len(yn) >= 2048 else np.pad(yn, (0, 2048 - len(yn)))
-        n_mframes = max(1, (len(y_pad) - 2048) // hop_m + 1)
-        m_idx = np.arange(2048)[None, :] + hop_m * np.arange(n_mframes)[:, None]
-        m_frames = y_pad[m_idx] * win_m[None, :]
-        pow_spec = (np.abs(np.fft.rfft(m_frames, axis=1)) ** 2) / 2048.0
-        log_mel = np.log(pow_spec @ _MEL_FBANK.T + 1e-10)
-        mfccs = log_mel @ _DCT_MATRIX.T
-        mfcc_means = np.mean(mfccs[:, 1:10], axis=0)
-        mfcc_stds = np.std(mfccs[:, 1:6], axis=0)
+        # Vectorized FFT lag-0 normalized autocorrelation for pitch & jitter
+        voiced = frames[:24] if len(frames) > 24 else frames
+        min_lag, max_lag = int(sr / 650), int(sr / 75)
+        V = np.fft.rfft(voiced, n=1024, axis=1)
+        ac = np.fft.irfft(V * np.conj(V), n=1024, axis=1)
+        ac_n = ac[:, min_lag:max_lag] / (ac[:, 0:1] + 1e-8)
+        pk = np.clip(np.max(ac_n, axis=1), 0.0, 1.0)
+        lg = min_lag + np.argmax(ac_n, axis=1)
+        f0 = sr / lg[pk > 0.30]
+        jit = float(np.mean(np.abs(np.diff(f0)) / (np.mean(f0) + 1e-5))) if len(f0) >= 3 else 0.02
+
+        # Continuous 2048-pt MFCC + CMVN + Delta-MFCC
+        y_pad = y_act if len(y_act) >= 2048 else np.pad(y_act, (0, 2048 - len(y_act)))
+        nm = max(1, (len(y_pad) - 2048) // 1024 + 1)
+        m_idx = np.arange(2048)[None, :] + 1024 * np.arange(nm)[:, None]
+        m_fr = y_pad[m_idx] * _HANN2048[None, :]
+        ps = (np.abs(np.fft.rfft(m_fr, axis=1)) ** 2) / 2048.0
+        mf = np.log(ps @ _MEL_FBANK.T + 1e-10) @ _DCT_MATRIX.T
+        mf_cmvn = mf - np.mean(mf, axis=0, keepdims=True)
+        dmf = np.diff(mf_cmvn, axis=0) if len(mf_cmvn) > 1 else np.zeros_like(mf_cmvn[:1])
 
         core = np.array([
             rel_rms_var, dyn_ratio,
-            mean_zcr, std_zcr,
-            mean_flux, std_flux,
-            mean_flat, std_flat,
-            cent_std, mean_corr, std_corr, pitch_jitter,
-            ratio_mid_low, ratio_hi_mid, inband_phase_var,
+            float(np.mean(zcr_arr)), float(np.std(zcr_arr)),
+            float(np.mean(d1)), float(np.mean(crest)), float(np.std(cents)),
+            float(np.mean(flat_arr)), float(np.std(flat_arr)),
+            float(np.mean(flux)), float(np.std(flux)),
+            float(np.mean(pk)), float(np.std(pk)), jit,
+            r21, r32, hf_ratio,
         ], dtype=np.float32)
-        return np.concatenate([core, mfcc_means, mfcc_stds]).astype(np.float32)
+        return np.concatenate([
+            core,
+            np.mean(mf[:, 1:10], axis=0),
+            np.std(mf_cmvn[:, 1:9], axis=0),
+            np.mean(np.abs(dmf[:, 1:8]), axis=0),
+        ]).astype(np.float32)
     except Exception as exc:
         logger.warning("Feature extraction error: %s", exc)
         return None
@@ -474,9 +486,10 @@ def analyze_audio_chunk(
         y = pcm_int16.astype(np.float32) / 32768.0
         sr = sample_rate
 
-        # Voice Activity Detection (VAD) Gate
+        # Voice Activity Detection (VAD) Gate — ignores <180Hz fan rumble while keeping quiet desk speaker speech
         rms_energy = float(np.sqrt(np.mean(y ** 2)))
-        is_speaking = rms_energy >= VAD_ENERGY_THRESHOLD
+        hp_rms = float(np.sqrt(np.mean(np.diff(y) ** 2))) if len(y) > 1 else rms_energy
+        is_speaking = (rms_energy >= VAD_ENERGY_THRESHOLD and hp_rms >= 0.0035) or (rms_energy >= 0.006 and hp_rms >= 0.0045)
         snr_db = _estimate_snr_db(y)
 
         # SPL Sound Level Telemetry

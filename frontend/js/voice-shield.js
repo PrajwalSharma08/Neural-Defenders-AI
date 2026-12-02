@@ -262,11 +262,18 @@ window.VoiceShield = {
 
         // Resample audio cleanly to exact 16 kHz before encoding Int16 for backend ML model
         const resampled = this.resampleTo16k(inputData, sr);
+        const chunkSecs = resampled.length / 16000.0;
         let sumSquares = 0;
+        let hpSquares = 0;
         for (let i = 0; i < resampled.length; i++) {
           sumSquares += resampled[i] * resampled[i];
+          if (i > 0) {
+            const d = resampled[i] - resampled[i - 1];
+            hpSquares += d * d;
+          }
         }
         const rms = Math.sqrt(sumSquares / Math.max(1, resampled.length));
+        const hpRms = Math.sqrt(hpSquares / Math.max(1, resampled.length));
 
         const pcm16 = new Int16Array(resampled.length);
         for (let i = 0; i < resampled.length; i++) {
@@ -320,12 +327,12 @@ window.VoiceShield = {
           ? Math.exp(stableLogSum / specBins) / ((stableLinSum / specBins) + 1e-4)
           : 0.25;
 
-        // --- CALIBRATED VOICE ACTIVITY DETECTION (VAD) ---
-        const isSpeaking = (rms >= 0.010 && avgSpeechFormant >= 13.0) || (rms >= 0.018);
+        // --- CALIBRATED HPF VOICE ACTIVITY DETECTION (ignores <180Hz fan hum, catches soft speakers) ---
+        const isSpeaking = (rms >= 0.006 && hpRms >= 0.0035 && avgSpeechFormant >= 9.0) || (rms >= 0.008 && hpRms >= 0.0045) || (rms >= 0.025);
 
         if (!this.slidingHistory) this.slidingHistory = [];
         if (isSpeaking) {
-          this.ambientFramesCount = 0;
+          this.ambientSilenceSecs = 0.0;
           this.slidingHistory.push({
             rms: rms,
             db: dbSPL,
@@ -338,13 +345,13 @@ window.VoiceShield = {
             flatness: spectralFlatness,
             time: Date.now()
           });
-          if (this.slidingHistory.length > 10) {
+          if (this.slidingHistory.length > 16) {
             this.slidingHistory.shift();
           }
         } else {
-          this.ambientFramesCount = (this.ambientFramesCount || 0) + 1;
-          if (this.ambientFramesCount >= 3) {
-            // Reset speaker sliding history after ~0.75s pause so Human <-> External AI Speaker never blends!
+          this.ambientSilenceSecs = (this.ambientSilenceSecs || 0.0) + chunkSecs;
+          if (this.ambientSilenceSecs >= 0.70) {
+            // Reset speaker sliding history after ~0.70s real silence regardless of 16k vs 48k hardware rate
             this.slidingHistory = [];
             this.speechAccumSeconds = 0.0;
           }
@@ -395,27 +402,34 @@ window.VoiceShield = {
         }
 
         // --- SPEAKER-ROBUST CLIENT MULTI-BIOMETRIC FUSION ---
-        let instantAiRisk = 0.12;
+        let instantAiRisk = (this._lastInstantAiRisk !== undefined) ? this._lastInstantAiRisk : 0.12;
         let rfProb = null;
         const startIdx = this._offlineStartIdx || 0;
 
         if (!isSpeaking) {
-          this._offlineSilentStreak = (this._offlineSilentStreak || 0) + 1;
-          if (this._offlineSilentStreak >= 3) {
+          this._offlineSilentSecs = (this._offlineSilentSecs || 0.0) + chunkSecs;
+          if (this._offlineSilentSecs >= 0.75) {
             this._offlineStartIdx = this.chunkBuffer.length;
             this.speechAccumSeconds = 0.0;
+            this._lastInstantAiRisk = 0.12;
           }
         } else {
-          this._offlineSilentStreak = 0;
+          this._offlineSilentSecs = 0.0;
           if (!this.hasBackendWs && typeof window !== 'undefined' && window.SentinelVoiceModel && this.chunkBuffer.length > startIdx) {
-            const avail = this.chunkBuffer.slice(Math.max(startIdx, this.chunkBuffer.length - 8));
+            // Collect up to 44,000 samples (2.75s @ 16kHz) backwards so 48kHz & 16kHz get equal noise-floor + speech context
+            const picked = [];
             let totalLen = 0;
-            for (let c = 0; c < avail.length; c++) totalLen += avail[c].length;
-            if (totalLen >= 4096) {
+            for (let idx = this.chunkBuffer.length - 1; idx >= startIdx && totalLen < 44000; idx--) {
+              const seg = this.chunkBuffer[idx];
+              picked.push(seg);
+              totalLen += seg.length;
+            }
+            if (totalLen >= 6000) {
+              picked.reverse();
               const floatWin = new Float32Array(totalLen);
               let off = 0;
-              for (let c = 0; c < avail.length; c++) {
-                const seg = avail[c];
+              for (let c = 0; c < picked.length; c++) {
+                const seg = picked[c];
                 for (let j = 0; j < seg.length; j++) floatWin[off++] = seg[j] / 32768.0;
               }
               rfProb = window.SentinelVoiceModel.predictAiProbability(floatWin);
@@ -427,7 +441,8 @@ window.VoiceShield = {
 
         if (rfProb !== null) {
           instantAiRisk = rfProb;
-        } else {
+          this._lastInstantAiRisk = rfProb;
+        } else if (isSpeaking) {
           const periodicityRisk = Math.max(0.0, Math.min(1.0, (meanPeakCorr - 0.69) / 0.14));
           const periodicityStability = Math.max(0.0, Math.min(1.0, (0.09 - stdPeakCorr) / 0.06));
           const pitchRigidityRisk = Math.max(0.0, Math.min(1.0, (0.115 - pitchJitter) / 0.070));
@@ -447,26 +462,35 @@ window.VoiceShield = {
           } else if ((meanPeakCorr >= 0.745 && pitchJitter < 0.095) || (meanPeakCorr >= 0.76 && stdPeakCorr < 0.085)) {
             instantAiRisk = Math.max(instantAiRisk, 0.78);
           }
+          this._lastInstantAiRisk = instantAiRisk;
         }
 
-        const isCalibrated = (this.speechAccumSeconds >= 0.5 && (this.slidingHistory.length >= 2 || rfProb !== null));
+        const inHangover = !isSpeaking && (this._offlineSilentSecs || 0.0) < 0.55 && this.speechAccumSeconds >= 0.45;
+        const effectiveSpeaking = isSpeaking || inHangover;
+        const isCalibrated = (this.speechAccumSeconds >= 0.45 && (this.slidingHistory.length >= 2 || rfProb !== null || inHangover));
 
         let targetRisk = 0.03;
         let verdict = "AMBIENT";
         let isAI = false;
         let isHuman = false;
 
-        if (!isSpeaking) {
+        if (!effectiveSpeaking) {
           targetRisk = 0.03 + (Math.random() * 0.02);
           verdict = "AMBIENT";
         } else if (!isCalibrated) {
-          this.speechAccumSeconds += 0.25;
+          this.speechAccumSeconds += chunkSecs;
           targetRisk = 0.06 + Math.min(0.04, rms * 0.4);
           verdict = "LISTENING";
         } else {
-          this.speechAccumSeconds = Math.min(3.0, this.speechAccumSeconds + 0.25);
-
-          if (instantAiRisk >= 0.49) {
+          if (isSpeaking) {
+            this.speechAccumSeconds = Math.min(3.0, this.speechAccumSeconds + chunkSecs);
+          }
+          if (inHangover && this._lastVerdict) {
+            targetRisk = this.smoothedRisk;
+            verdict = this._lastVerdict;
+            isAI = verdict === "AI_DETECTED" || verdict === "AI_WHISPER_DETECTED";
+            isHuman = !isAI;
+          } else if (instantAiRisk >= 0.49) {
             isAI = true;
             targetRisk = 0.83 + Math.min(0.14, (instantAiRisk - 0.49) * 0.28);
             verdict = (dbSPL < 48 && rms < 0.005) ? "AI_WHISPER_DETECTED" : "AI_DETECTED";
@@ -475,11 +499,12 @@ window.VoiceShield = {
             targetRisk = 0.05 + Math.min(0.14, instantAiRisk * 0.26);
             verdict = (dbSPL < 48 && rms < 0.005) ? "HUMAN_WHISPER" : "HUMAN";
           }
+          this._lastVerdict = verdict;
         }
 
-        if (this.smoothedRisk === 0.0 || this.smoothedRisk === undefined || (isSpeaking && this.speechAccumSeconds <= 0.75)) {
+        if (this.smoothedRisk === 0.0 || this.smoothedRisk === undefined || (isSpeaking && this.speechAccumSeconds <= 0.65)) {
           this.smoothedRisk = targetRisk;
-        } else {
+        } else if (!inHangover) {
           this.smoothedRisk = this.smoothedRisk * 0.45 + targetRisk * 0.55;
         }
 
@@ -663,15 +688,26 @@ window.VoiceShield = {
   // --------------------------------------------------------------------------
   resampleTo16k(inputData, srcRate) {
     if (!srcRate || srcRate === 16000) return inputData;
+    let src = inputData;
+    // Apply 3-tap anti-alias pre-filter when downsampling from 44.1kHz/48kHz hardware
+    if (srcRate >= 28000 && src.length > 4) {
+      const filt = new Float32Array(src.length);
+      filt[0] = src[0];
+      for (let i = 1; i < src.length - 1; i++) {
+        filt[i] = 0.25 * src[i - 1] + 0.5 * src[i] + 0.25 * src[i + 1];
+      }
+      filt[src.length - 1] = src[src.length - 1];
+      src = filt;
+    }
     const ratio = srcRate / 16000;
-    const outLen = Math.max(1, Math.floor(inputData.length / ratio));
+    const outLen = Math.max(1, Math.floor(src.length / ratio));
     const out = new Float32Array(outLen);
     for (let i = 0; i < outLen; i++) {
       const pos = i * ratio;
       const idx0 = Math.floor(pos);
-      const idx1 = Math.min(inputData.length - 1, idx0 + 1);
+      const idx1 = Math.min(src.length - 1, idx0 + 1);
       const frac = pos - idx0;
-      out[i] = inputData[idx0] * (1 - frac) + inputData[idx1] * frac;
+      out[i] = src[idx0] * (1 - frac) + src[idx1] * frac;
     }
     return out;
   },
