@@ -327,8 +327,10 @@ window.VoiceShield = {
           ? Math.exp(stableLogSum / specBins) / ((stableLinSum / specBins) + 1e-4)
           : 0.25;
 
-        // --- CALIBRATED HPF VOICE ACTIVITY DETECTION (ignores <180Hz fan hum, catches soft speakers) ---
-        const isSpeaking = (rms >= 0.006 && hpRms >= 0.0035 && avgSpeechFormant >= 9.0) || (rms >= 0.008 && hpRms >= 0.0045) || (rms >= 0.025);
+        // --- DYNAMIC NOISE-ADAPTIVE HPF VOICE ACTIVITY DETECTION ---
+        if (this.ambientHpFloor === undefined) this.ambientHpFloor = 0.002;
+        const dynamicSpeechGate = Math.max(0.0045, this.ambientHpFloor * 2.1);
+        const isSpeaking = (rms >= 0.006 && hpRms >= dynamicSpeechGate && avgSpeechFormant >= 9.0) || (rms >= 0.009 && hpRms >= dynamicSpeechGate * 1.15) || (rms >= 0.025 && hpRms >= 0.004);
 
         if (!this.slidingHistory) this.slidingHistory = [];
         if (isSpeaking) {
@@ -349,9 +351,11 @@ window.VoiceShield = {
             this.slidingHistory.shift();
           }
         } else {
+          // Track background room hum floor gently during non-speech gaps
+          this.ambientHpFloor = Math.min(0.015, Math.max(0.001, this.ambientHpFloor * 0.90 + hpRms * 0.10));
           this.ambientSilenceSecs = (this.ambientSilenceSecs || 0.0) + chunkSecs;
-          if (this.ambientSilenceSecs >= 0.70) {
-            // Reset speaker sliding history after ~0.70s real silence regardless of 16k vs 48k hardware rate
+          if (this.ambientSilenceSecs >= 1.15) {
+            // Reset speaker sliding history only after ~1.15s continuous silence
             this.slidingHistory = [];
             this.speechAccumSeconds = 0.0;
           }
@@ -404,19 +408,21 @@ window.VoiceShield = {
         // --- SPEAKER-ROBUST CLIENT MULTI-BIOMETRIC FUSION ---
         let instantAiRisk = (this._lastInstantAiRisk !== undefined) ? this._lastInstantAiRisk : 0.12;
         let rfProb = null;
+        const hasHybridModel = (!this.hasBackendWs && typeof window !== 'undefined' && window.SentinelVoiceModel);
         const startIdx = this._offlineStartIdx || 0;
 
         if (!isSpeaking) {
           this._offlineSilentSecs = (this._offlineSilentSecs || 0.0) + chunkSecs;
-          if (this._offlineSilentSecs >= 0.75) {
+          if (this._offlineSilentSecs >= 1.15) {
             this._offlineStartIdx = this.chunkBuffer.length;
             this.speechAccumSeconds = 0.0;
             this._lastInstantAiRisk = 0.12;
+            this._lastVerdict = null;
           }
         } else {
           this._offlineSilentSecs = 0.0;
-          if (!this.hasBackendWs && typeof window !== 'undefined' && window.SentinelVoiceModel && this.chunkBuffer.length > startIdx) {
-            // Collect up to 44,000 samples (2.75s @ 16kHz) backwards so 48kHz & 16kHz get equal noise-floor + speech context
+          if (hasHybridModel && this.chunkBuffer.length > startIdx) {
+            // Collect up to 44,000 samples (2.75s @ 16kHz) backwards
             const picked = [];
             let totalLen = 0;
             for (let idx = this.chunkBuffer.length - 1; idx >= startIdx && totalLen < 44000; idx--) {
@@ -424,7 +430,8 @@ window.VoiceShield = {
               picked.push(seg);
               totalLen += seg.length;
             }
-            if (totalLen >= 6000) {
+            // Wait for >= 16,000 samples (1.0s) before predicting so premature <0.7s spikes NEVER hit 97% AI
+            if (totalLen >= 16000) {
               picked.reverse();
               const floatWin = new Float32Array(totalLen);
               let off = 0;
@@ -442,7 +449,7 @@ window.VoiceShield = {
         if (rfProb !== null) {
           instantAiRisk = rfProb;
           this._lastInstantAiRisk = rfProb;
-        } else if (isSpeaking) {
+        } else if (!hasHybridModel && isSpeaking) {
           const periodicityRisk = Math.max(0.0, Math.min(1.0, (meanPeakCorr - 0.69) / 0.14));
           const periodicityStability = Math.max(0.0, Math.min(1.0, (0.09 - stdPeakCorr) / 0.06));
           const pitchRigidityRisk = Math.max(0.0, Math.min(1.0, (0.115 - pitchJitter) / 0.070));
@@ -465,9 +472,9 @@ window.VoiceShield = {
           this._lastInstantAiRisk = instantAiRisk;
         }
 
-        const inHangover = !isSpeaking && (this._offlineSilentSecs || 0.0) < 0.55 && this.speechAccumSeconds >= 0.45;
-        const effectiveSpeaking = isSpeaking || inHangover;
-        const isCalibrated = (this.speechAccumSeconds >= 0.45 && (this.slidingHistory.length >= 2 || rfProb !== null || inHangover));
+        const inPauseOrTail = ((!isSpeaking && (this._offlineSilentSecs || 0.0) < 0.90) || (isSpeaking && hasHybridModel && rfProb === null && this._lastVerdict)) && this.speechAccumSeconds >= 0.85;
+        const effectiveSpeaking = isSpeaking || inPauseOrTail;
+        const isCalibrated = (this.speechAccumSeconds >= 0.85 && (rfProb !== null || !hasHybridModel || inPauseOrTail));
 
         let targetRisk = 0.03;
         let verdict = "AMBIENT";
@@ -483,29 +490,35 @@ window.VoiceShield = {
           verdict = "LISTENING";
         } else {
           if (isSpeaking) {
-            this.speechAccumSeconds = Math.min(3.0, this.speechAccumSeconds + chunkSecs);
+            this.speechAccumSeconds = Math.min(4.0, this.speechAccumSeconds + chunkSecs);
           }
-          if (inHangover && this._lastVerdict) {
+          if (inPauseOrTail && this._lastVerdict) {
             targetRisk = this.smoothedRisk;
             verdict = this._lastVerdict;
             isAI = verdict === "AI_DETECTED" || verdict === "AI_WHISPER_DETECTED";
             isHuman = !isAI;
-          } else if (instantAiRisk >= 0.49) {
+          } else if (instantAiRisk >= 0.52) {
             isAI = true;
-            targetRisk = 0.83 + Math.min(0.14, (instantAiRisk - 0.49) * 0.28);
+            targetRisk = 0.83 + Math.min(0.14, (instantAiRisk - 0.52) * 0.29);
             verdict = (dbSPL < 48 && rms < 0.005) ? "AI_WHISPER_DETECTED" : "AI_DETECTED";
           } else {
             isHuman = true;
-            targetRisk = 0.05 + Math.min(0.14, instantAiRisk * 0.26);
+            targetRisk = 0.05 + Math.min(0.14, instantAiRisk * 0.25);
             verdict = (dbSPL < 48 && rms < 0.005) ? "HUMAN_WHISPER" : "HUMAN";
           }
           this._lastVerdict = verdict;
         }
 
-        if (this.smoothedRisk === 0.0 || this.smoothedRisk === undefined || (isSpeaking && this.speechAccumSeconds <= 0.65)) {
+        if (this.smoothedRisk === 0.0 || this.smoothedRisk === undefined || (isSpeaking && rfProb !== null && this.speechAccumSeconds <= 1.25)) {
           this.smoothedRisk = targetRisk;
-        } else if (!inHangover) {
-          this.smoothedRisk = this.smoothedRisk * 0.45 + targetRisk * 0.55;
+        } else if (!inPauseOrTail) {
+          // Asymmetric hysteresis: resist momentary echo-dip drops when AI was already locked, settle smoothly on sustained speech
+          const alpha = (targetRisk < this.smoothedRisk && this.smoothedRisk >= 0.65) ? 0.22 : 0.55;
+          this.smoothedRisk = this.smoothedRisk * (1.0 - alpha) + targetRisk * alpha;
+          if (verdict === "HUMAN" && this.smoothedRisk >= 0.55) {
+            verdict = "AI_SUSPECTED";
+            this._lastVerdict = verdict;
+          }
         }
 
         if (this.hasBackendWs) {
@@ -811,12 +824,12 @@ window.VoiceShield = {
           : null;
 
         if (rfProb !== null) {
-          if (rfProb >= 0.49) {
+          if (rfProb >= 0.52) {
             verdict = 'AI_DETECTED';
-            riskScore = Math.min(0.97, 0.84 + (rfProb - 0.49) * 0.26);
+            riskScore = Math.min(0.97, 0.84 + (rfProb - 0.52) * 0.27);
           } else {
             verdict = 'HUMAN';
-            riskScore = Math.max(0.05, 0.06 + rfProb * 0.26);
+            riskScore = Math.max(0.05, 0.06 + rfProb * 0.25);
           }
         } else {
           const pRisk = Math.max(0, Math.min(1, (meanPeakCorr - 0.69) / 0.14));

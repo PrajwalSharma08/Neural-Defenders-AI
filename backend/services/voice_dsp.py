@@ -163,11 +163,11 @@ _DCT_MATRIX = _create_dct_matrix(n_mfcc=13, n_mels=128)
 _HANN512 = np.hanning(512).astype(np.float32)
 _HANN2048 = np.hanning(2048).astype(np.float32)
 _FREQS512 = np.fft.rfftfreq(512, 1.0 / 16000.0)
-_M_PASS512 = (_FREQS512 >= 200) & (_FREQS512 <= 3800)
+_M_PASS512 = (_FREQS512 >= 150) & (_FREQS512 <= 3800)
 _M_HI512 = (_FREQS512 >= 3800) & (_FREQS512 <= 7600)
 try:
     from scipy.signal import butter as _butter, lfilter as _lfilter
-    _HP_B, _HP_A = _butter(2, 190.0 / 8000.0, btype="high")
+    _HP_B, _HP_A = _butter(2, 110.0 / 8000.0, btype="high")
 except Exception:
     _HP_B, _HP_A, _lfilter = None, None, None
 
@@ -250,10 +250,15 @@ def extract_dataset_feature_vector(y_raw: np.ndarray, sr: int = 16000) -> Option
         blks = y_hp[: nb * 256].reshape(nb, 256)
         b_rms = np.sqrt(np.mean(blks ** 2, axis=1) + 1e-12)
         nfloor = float(np.percentile(b_rms, 15))
-        mask = b_rms > max(0.003, nfloor * 1.7, 0.16 * float(np.max(b_rms)))
-        if int(np.sum(mask)) >= 4:
+        peak_r = float(np.max(b_rms))
+        if len(y_raw) >= 4096 and peak_r < 0.004:
+            return None
+        mask = b_rms > max(0.004, nfloor * 2.0, 0.20 * peak_r)
+        if int(np.sum(mask)) >= 6:
             act_blks = blks[mask]
             act_rms = b_rms[mask]
+        elif len(y_raw) >= 4096:
+            return None
         else:
             act_blks = blks
             act_rms = b_rms
@@ -553,17 +558,17 @@ def analyze_audio_chunk(
             except Exception as exc:
                 logger.debug("ML inference error: %s", exc)
 
-        # Calibrated Decision Thresholds
-        if not is_full_file and curr_speech_secs < 0.7:
+        # Calibrated Decision Thresholds — hold LISTENING on sub-second burst or echo tails
+        if (not is_full_file and curr_speech_secs < 0.90) or (len(y) >= 8192 and feat_vec is None):
             r_final = float(np.clip(0.06 + min(0.04, rms_energy * 0.4), 0.05, 0.12))
             verdict = "LISTENING"
             red_alert = False
-        elif ml_prob_ai >= 0.60:
-            r_final = float(np.clip(0.84 + (ml_prob_ai - 0.60) * 0.35, 0.84, 0.98))
+        elif ml_prob_ai >= 0.62:
+            r_final = float(np.clip(0.84 + (ml_prob_ai - 0.62) * 0.37, 0.84, 0.98))
             verdict = "AI_DETECTED"
             red_alert = True
-        elif ml_prob_ai >= 0.52:
-            r_final = float(np.clip(0.46 + (ml_prob_ai - 0.52) * 2.2, 0.46, 0.68))
+        elif ml_prob_ai >= 0.54:
+            r_final = float(np.clip(0.46 + (ml_prob_ai - 0.54) * 2.5, 0.46, 0.68))
             verdict = "AI_SUSPECTED"
             red_alert = False
         else:

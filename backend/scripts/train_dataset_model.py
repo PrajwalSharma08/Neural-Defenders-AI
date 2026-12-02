@@ -58,6 +58,16 @@ def load_16k(fpath: Path) -> np.ndarray:
 
 _SPKR_FILTERS = [butter(3, [lo / 8000.0, hi / 8000.0], btype="band") for lo, hi in [(220.0, 3200.0), (260.0, 3600.0), (310.0, 3900.0), (200.0, 4200.0)]]
 _NOISE_LP_FILTERS = [butter(1, f / 8000.0, btype="low") for f in (900.0, 1400.0, 2200.0)]
+_LAPTOP_MIC_FILTERS = [butter(2, f / 8000.0, btype="low") for f in (3600.0, 4600.0, 6000.0)]
+
+
+def simulate_dry_laptop_mic(y: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Close laptop/USB microphone coloration & mild AGC compression without room echo."""
+    b, a = _LAPTOP_MIC_FILTERS[int(rng.integers(0, len(_LAPTOP_MIC_FILTERS)))]
+    y_m = lfilter(b, a, np.tanh(y * float(rng.uniform(0.9, 1.8)))).astype(np.float32)
+    gain = float(rng.uniform(0.28, 1.0))
+    noise = rng.normal(0.0, float(rng.uniform(0.0005, 0.003)), len(y_m)).astype(np.float32)
+    return np.clip(y_m * gain + noise, -1.0, 1.0)
 
 
 def simulate_external_speaker_mic(y: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -167,6 +177,11 @@ def train_model(sample_limit_per_category: int = 110):
                 if fv_clean is not None:
                     X_list.append(fv_clean); y_list.append(label); meta.append("clean")
 
+                y_mic = simulate_dry_laptop_mic(y_w, rng)
+                fv_mic = extract_dataset_feature_vector(y_mic, 16000)
+                if fv_mic is not None:
+                    X_list.append(fv_mic); y_list.append(label); meta.append("laptop_mic")
+
                 y_sp = simulate_external_speaker_mic(y_w, rng)
                 fv_sp = extract_dataset_feature_vector(y_sp, 16000)
                 if fv_sp is not None:
@@ -182,8 +197,8 @@ def train_model(sample_limit_per_category: int = 110):
                 if fv_hr is not None:
                     X_list.append(fv_hr); y_list.append(label); meta.append("harsh_room")
 
-                if augment_chunks and len(y_rm) > 16000:
-                    fv_chunk = extract_dataset_feature_vector(y_rm[2000:18000], 16000)
+                if augment_chunks and len(y_rm) > 24000:
+                    fv_chunk = extract_dataset_feature_vector(y_rm[2000:24000], 16000)
                     if fv_chunk is not None:
                         X_list.append(fv_chunk); y_list.append(label); meta.append("chunk")
             except Exception:
@@ -221,7 +236,7 @@ def train_model(sample_limit_per_category: int = 110):
     print(f"\nOVERALL HOLDOUT Accuracy: {overall_acc*100:.2f}% | ROC-AUC: {overall_auc:.4f}")
     print("Overall Confusion Matrix:\n", confusion_matrix(y_test, y_pred))
 
-    for cond in ("clean", "speaker", "real_room", "harsh_room", "chunk"):
+    for cond in ("clean", "laptop_mic", "speaker", "real_room", "harsh_room", "chunk"):
         mask = meta_test == cond
         if np.any(mask):
             c_acc = accuracy_score(y_test[mask], y_pred[mask])
